@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>TekAutomations calculator</title>
+<style>
+:root{--bg:#fffdf8;--ink:#12161c;--muted:#5a6675;--line:#ddd6c8;--accent:#0f6e56;--warn:#a65c0c;--field:#fff}
+:root.dark{--bg:#141b24;--ink:#eef2f6;--muted:#9aa4b2;--line:#2a3544;--accent:#3dbe9a;--warn:#e0a04a;--field:#0b0f14}
+*{box-sizing:border-box}
+/* A scrollbar would narrow the card, change its height and set off an endless resize loop. */
+html{overflow-y:hidden}
+html.capped{overflow-y:auto;scrollbar-gutter:stable}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--font-sans,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif)}
+#card{padding:18px 20px 16px;max-width:760px}
+#card.busy output,#card.busy .big{opacity:.55}
+.big{font-size:40px;line-height:1.05;font-weight:640;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.big.warn{color:var(--warn)}
+.say{margin:4px 0 16px;color:var(--muted)}
+.inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px 24px;padding:14px 0;border-top:1px solid var(--line)}
+label{display:grid;grid-template-columns:1fr 84px;align-items:center;gap:2px 10px;font-size:13px;color:var(--muted)}
+label input[type=range]{grid-column:1/-1;width:100%;margin:0;accent-color:var(--accent)}
+label input[type=number]{width:84px;padding:4px 6px;border:1px solid var(--line);background:var(--field);color:var(--ink);font:inherit;text-align:right}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.rows{padding:12px 0 4px;border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:minmax(110px,170px) 1fr 92px;gap:12px;align-items:center;padding:4px 0}
+.row i{display:block;height:10px;background:var(--muted);opacity:.45;min-width:2px}
+.row.best i{background:var(--accent);opacity:1}
+.row.best b{color:var(--accent)}
+.row span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+b{font-weight:600}
+.foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;margin:10px 0 0;font-size:12px;color:var(--muted)}
+a{color:var(--accent)}
+.plain{white-space:pre-line;margin:0}
+@media(max-width:460px){.row{grid-template-columns:104px 1fr 78px;gap:8px}.big{font-size:32px}#card{padding:16px}}
+</style>
+</head>
+<body>
+<main id="card" aria-live="polite"><p class="say">Working it out...</p></main>
+<script>
+(function () {
+  "use strict";
+  var card = document.getElementById("card");
+  var usd = function (n) { return n == null ? "ask" : (n < 0 ? "-$" : "$") + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); };
+  var usd0 = function (n) { return (n < 0 ? "-$" : "$") + Math.abs(Math.round(n)).toLocaleString("en-US"); };
+  var PLANS = [["business_basic", "Business Basic"], ["business_standard", "Business Standard"], ["business_premium", "Business Premium"], ["e3", "Microsoft 365 E3"], ["e5", "Microsoft 365 E5"]];
+
+  // One entry per tool: which inputs to show and how to read its result.
+  var VIEWS = {
+    microsoft_365_license_cost: {
+      inputs: function (a) {
+        var list = [];
+        PLANS.forEach(function (p) {
+          if (!a[p[0]]) return;
+          var short = p[1].replace("Business ", "").replace("Microsoft 365 ", "");
+          list.push([p[0], short + " seats", 100]);
+          list.push(["unused_" + p[0], short + " unused", a[p[0]], p[0]]);
+        });
+        return list;
+      },
+      show: function (d) {
+        var waste = d.unused_annual > 0;
+        return {
+          big: usd0(waste ? d.unused_annual : d.annual) + " a year", warn: waste,
+          say: waste ? "going to " + d.unused_seats + " unused license" + (d.unused_seats === 1 ? "" : "s") + ", out of a " + usd0(d.annual) + " bill." : "for " + d.seats + " seats at list price. " + usd(d.monthly) + " a month.",
+          rows: d.plans.map(function (p) { return [p.plan, p.monthly, usd(p.monthly) + "/mo"]; })
+        };
+      }
+    },
+    microsoft_365_copilot_cost: {
+      inputs: function (a) {
+        if (a.seats == null) a.seats = a.copilot_seats;
+        return [["copilot_seats", "People with Copilot", a.seats, "seats"], ["seats", "Everyone on the plan", 100]];
+      },
+      show: function (d) {
+        var more = d.cheapest_later_years - d.cheapest_first_year;
+        return {
+          big: usd0(d.cheapest_first_year) + " a year",
+          say: d.cheapest + " is the cheapest way to buy it. Copilot adds " + usd0(d.added_by_copilot_first_year) + " of that." + (more > 0 ? " Goes up " + usd0(more) + " a year after the first." : ""),
+          rows: d.ways_to_buy.map(function (w) { return [w.way_to_buy, w.monthly, usd(w.monthly) + "/mo", w.way_to_buy === d.cheapest]; })
+        };
+      }
+    },
+    msp_price_per_user: {
+      inputs: function () { return [["users", "Users", 100], ["labor_hours", "Tech hours a month", 60], ["labor_rate", "Cost per tech hour ($)", 150], ["target_margin", "Target margin (%)", 80, null, 50]]; },
+      show: function (d) {
+        return {
+          big: usd(d.price_per_user) + " per user", say: "a month. " + { below: "Below", inside: "Inside", above: "Above" }[d.typical_range] + " the $100 to $185 range we plan with for fully managed IT.",
+          rows: [["Monthly price", d.monthly_price, usd(d.monthly_price), 1], ["Your cost", d.monthly_cost, usd(d.monthly_cost)], ["Gross profit", d.gross_profit, usd(d.gross_profit)]]
+        };
+      }
+    },
+    compare_n8n_make_zapier: {
+      inputs: function () { return [["runs", "Runs a month", 20000], ["steps", "Steps per run", 20]]; },
+      show: function (d) {
+        var hosted = d.options.filter(function (o) { return o.option === d.cheapest_without_a_server; })[0];
+        return {
+          big: usd(d.cheapest_monthly) + " a month",
+          say: d.cheapest + " is the lowest list price" + (d.cheapest === "Self-hosted n8n" ? ", if you pay for two years of hosting upfront." : ".") + (hosted && d.cheapest !== hosted.option ? " With no server to run: " + hosted.option + ", " + usd(hosted.monthly) + "." : ""),
+          rows: d.options.map(function (o) { return [o.option, o.monthly, o.monthly == null ? "contact sales" : usd(o.monthly), o.option === d.cheapest]; })
+        };
+      }
+    },
+    power_automate_license_cost: {
+      inputs: function () { return [["users", "People", 100], ["attended_bots", "Attended bots", 20], ["unattended_bots", "Unattended bots", 20], ["flows", "Core flows", 20]]; },
+      show: function (d) {
+        return {
+          big: usd(d.cheapest_monthly) + " a month", say: d.cheapest + " is the cheapest valid mix. " + usd(d.cheapest_annual) + " a year.",
+          rows: d.mixes.map(function (m) { return [m.mix, m.monthly, usd(m.monthly), m.mix === d.cheapest]; })
+        };
+      }
+    },
+    automation_payback: {
+      inputs: function () { return [["people", "People", 50], ["hours_saved_per_week", "Hours saved each a week", 20], ["hourly_cost", "Cost per hour ($)", 150], ["setup_cost", "Build cost ($)", 20000], ["monthly_cost", "Software a month ($)", 1000]]; },
+      show: function (d) {
+        return {
+          big: d.payback_days.toLocaleString("en-US") + " days", say: "to pay for itself. First-year net: " + usd0(d.first_year_net) + ".", warn: d.first_year_net < 0,
+          rows: [["Saved in a year", d.annual_savings, usd0(d.annual_savings), 1], ["First-year cost", d.first_year_cost, usd0(d.first_year_cost)]]
+        };
+      }
+    }
+  };
+
+  var nextId = 1, waiting = {}, host = {}, tool = null, args = null, last = null, built = false, timer = null, turn = 0;
+
+  function post(message) { message.jsonrpc = "2.0"; window.parent.postMessage(message, "*"); }
+  function ask(method, params) {
+    return new Promise(function (done, fail) {
+      var id = nextId++;
+      waiting[id] = [done, fail];
+      post({ id: id, method: method, params: params });
+    });
+  }
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function guessTool(d) {
+    if (d.plans) return "microsoft_365_license_cost";
+    if (d.ways_to_buy) return "microsoft_365_copilot_cost";
+    if (d.price_per_user != null) return "msp_price_per_user";
+    if (d.options) return "compare_n8n_make_zapier";
+    if (d.mixes) return "power_automate_license_cost";
+    if (d.payback_days != null) return "automation_payback";
+    return null;
+  }
+
+  function draw(result) {
+    var data = result && result.structuredContent;
+    if (data && !tool) tool = guessTool(data);
+    var view = VIEWS[tool];
+    if (result && result.isError || !data || !view) {
+      if (built) return note((result && result.content && result.content[0] && result.content[0].text) || "That didn't work. Try another number.");
+      card.replaceChildren(el("p", "plain", (result && result.content || []).map(function (c) { return c.text || ""; }).join("\n") || "No result."));
+      return;
+    }
+    last = data;
+    if (!built) build(view);
+    var shown = view.show(data);
+    var big = card.querySelector(".big");
+    big.textContent = shown.big;
+    big.classList.toggle("warn", !!shown.warn);
+    card.querySelector(".say").textContent = shown.say;
+    var top = Math.max.apply(null, shown.rows.map(function (r) { return r[1] || 0; })) || 1;
+    card.querySelector(".rows").replaceChildren.apply(card.querySelector(".rows"), shown.rows.map(function (r) {
+      var row = el("div", r[3] ? "row best" : "row"), track = el("span"), bar = el("i");
+      bar.style.width = r[1] == null ? "0" : Math.max(0, r[1]) / top * 100 + "%";
+      if (r[1] == null) bar.style.minWidth = "0";
+      track.append(bar);
+      row.append(el("b", "", r[0]), track, el("span", "", r[2]));
+      return row;
+    }));
+    note(data.prices_checked ? "US list prices, checked " + data.prices_checked : "");
+  }
+
+  function note(text) { card.querySelector(".note").textContent = text; }
+
+  function build(view) {
+    built = true;
+    var inputs = el("div", "inputs"), rows = el("div", "rows"), foot = el("p", "foot"), link = el("a", "", "Open the full calculator");
+    link.href = last.calculator_url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.addEventListener("click", function (event) {
+      event.preventDefault();
+      ask("ui/open-link", { url: last.calculator_url }).catch(function () { note(last.calculator_url); });
+    });
+    var canCall = args && host.serverTools;
+    if (canCall) view.inputs(args).forEach(function (spec) {
+      var key = spec[0], limit = spec[3], value = args[key] != null ? args[key] : spec[4] || 0;
+      var label = el("label"), number = el("input"), range = el("input");
+      number.type = "number"; range.type = "range";
+      range.setAttribute("aria-label", spec[1]);
+      number.min = range.min = 0;
+      range.max = limit ? value ? Math.max(args[limit], value) : args[limit] : Math.max(spec[2], value * 2);
+      if (key === "target_margin") { number.max = 95; range.max = 95; }
+      range.step = range.max > 5000 ? 100 : 1;
+      number.step = "any";
+      number.value = value;
+      range.value = value;
+      var change = function (from, to) {
+        return function () {
+          if (from.value === "") return;
+          args[key] = Math.max(0, Number(from.value));
+          to.value = args[key];
+          // Unused or Copilot seats can never pass the seats they belong to.
+          var pair = key === "seats" ? "copilot_seats" : "unused_" + key;
+          if (args[pair] > args[key]) args[pair] = args[key];
+          inputs.querySelectorAll("[data-key='" + pair + "']").forEach(function (node) {
+            if (node.type === "range") node.max = args[key];
+            node.value = args[pair] || 0;
+          });
+          recalculate();
+        };
+      };
+      number.dataset.key = range.dataset.key = key;
+      range.addEventListener("input", change(range, number));
+      number.addEventListener("input", change(number, range));
+      label.append(el("span", "", spec[1]), number, range);
+      inputs.append(label);
+    });
+    foot.append(el("span", "note"), link);
+    card.replaceChildren(el("div", "big"), el("p", "say"));
+    if (canCall) card.append(inputs);
+    card.append(rows, foot);
+  }
+
+  function recalculate() {
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      var mine = ++turn;
+      card.classList.add("busy");
+      ask("tools/call", { name: tool, arguments: args }).then(function (result) {
+        if (mine !== turn) return;
+        card.classList.remove("busy");
+        draw(result);
+        if (host.updateModelContext && !result.isError) ask("ui/update-model-context", { content: result.content }).catch(function () {});
+      }, function () {
+        if (mine !== turn) return;
+        card.classList.remove("busy");
+        note("Couldn't update. Try again.");
+      });
+    }, 220);
+  }
+
+  function theme(context) {
+    if (!context) return;
+    if (context.theme) document.documentElement.classList.toggle("dark", context.theme === "dark");
+    var size = context.containerDimensions;
+    if (size) document.documentElement.classList.toggle("capped", !!(size.height || size.maxHeight));
+    var font = context.styles && context.styles.variables && context.styles.variables["--font-sans"];
+    if (font) document.documentElement.style.setProperty("--font-sans", font);
+    if (context.toolInfo && context.toolInfo.tool && VIEWS[context.toolInfo.tool.name]) tool = context.toolInfo.tool.name;
+  }
+
+  window.addEventListener("message", function (event) {
+    var m = event.data;
+    if (event.source !== window.parent || !m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && waiting[m.id]) {
+      var pair = waiting[m.id];
+      delete waiting[m.id];
+      return m.error ? pair[1](m.error) : pair[0](m.result);
+    }
+    if (m.method === "ui/notifications/tool-input") args = Object.assign({}, m.params && m.params.arguments);
+    else if (m.method === "ui/notifications/tool-result") draw(m.params);
+    else if (m.method === "ui/notifications/tool-cancelled") card.replaceChildren(el("p", "say", "Stopped."));
+    else if (m.method === "ui/notifications/host-context-changed") theme(m.params);
+    else if (m.id !== undefined && (m.method === "ping" || m.method === "ui/resource-teardown")) post({ id: m.id, result: {} });
+  });
+
+  document.documentElement.classList.toggle("dark", matchMedia("(prefers-color-scheme: dark)").matches);
+  var height = 0;
+  new ResizeObserver(function () {
+    var now = Math.ceil(card.getBoundingClientRect().height);
+    if (now === height) return;
+    height = now;
+    post({ method: "ui/notifications/size-changed", params: { width: Math.ceil(document.documentElement.clientWidth), height: now } });
+  }).observe(card);
+
+  ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "tekautomations-card", version: "1.0.0" }, appCapabilities: { availableDisplayModes: ["inline"] } }).then(function (result) {
+    host = result && result.hostCapabilities || {};
+    theme(result && result.hostContext);
+    post({ method: "ui/notifications/initialized", params: {} });
+  }, function () {});
+})();
+</script>
+</body>
+</html>
