@@ -1,0 +1,57 @@
+name: Release the WordPress plugin
+
+# Runs only from the wordpress-release branch, never for pull requests, so the password stays with the maintainers.
+on:
+  push:
+    branches: [wordpress-release]
+    paths: ["wordpress-plugin/**", ".github/workflows/wordpress-release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: wordpress-release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/wordpress-release'
+    runs-on: ubuntu-latest
+    env:
+      SLUG: tekautomations-msp-quote-estimator
+      SVN_USERNAME: tekautomations
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the versions match
+        id: version
+        run: |
+          stable=$(sed -n 's/^Stable tag: *//p' wordpress-plugin/trunk/readme.txt | tr -d '\r')
+          header=$(sed -n 's/^ \* Version: *//p' "wordpress-plugin/trunk/$SLUG.php" | tr -d '\r')
+          test -n "$stable" && test "$stable" = "$header"
+          echo "version=$stable" >> "$GITHUB_OUTPUT"
+      - name: Check the PHP
+        run: php -l "wordpress-plugin/trunk/$SLUG.php"
+      - name: Publish to WordPress.org
+        env:
+          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "$SVN_PASSWORD" ]; then
+            echo "::error::Add the SVN_PASSWORD secret first."
+            exit 1
+          fi
+          sudo apt-get update -q && sudo apt-get install -yq subversion
+          svn checkout -q "https://plugins.svn.wordpress.org/$SLUG" svn
+          cd svn
+          rsync -a --delete --exclude=.svn ../wordpress-plugin/trunk/ trunk/
+          rsync -a --delete --exclude=.svn ../wordpress-plugin/assets/ assets/
+          svn add --force trunk assets
+          svn status | sed -n 's/^! *//p' | xargs -r -d '\n' svn rm
+          svn propset svn:mime-type image/png assets/*.png
+          if [ ! -d "tags/$VERSION" ]; then
+            mkdir -p tags && svn add --force --depth=empty tags
+            svn cp trunk "tags/$VERSION"
+          fi
+          svn status
+          if [ -z "$(svn status)" ]; then echo "Nothing to publish."; exit 0; fi
+          printf '%s' "$SVN_PASSWORD" | svn commit -m "Release $VERSION" \
+            --username "$SVN_USERNAME" --password-from-stdin --non-interactive --no-auth-cache
